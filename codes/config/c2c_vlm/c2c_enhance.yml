@@ -24,9 +24,9 @@ text:
 data:
   dataset: sth-com
   #set as your own path
-  dataset_path: "/home/shahzaa/Something_something_C2C/"
+  dataset_path: "/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/codes/data_split/frames/"
   # split_root: '/media/sda1_acces/ZSCAR_code/ZSCAR_C2C_PLID/codes/data_split/sth_com/new_mini'
-  split_root: '/media/sda1_acces/ZSCAR_code_2026/ZSCAR_C2C_2026/codes/data_split/sth_com'
+  split_root: '/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/codes/data_split/sth_com'
   num_frames: 8
   num_workers: 4
 
@@ -64,7 +64,7 @@ train:
   val_epochs_ts: 45
   warmup: 3
   epoch_start: 0
-  save_path: '/media/sda1_acces/ZSCAR_code_2026/ZSCAR_C2C_2026/EXP/csp'
+  save_path: '/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/log/c2c_enhance_csp/'
   load_model: False
   best_model_metric: AUC     #best_unseen  best_seen AUC best_loss best_hm
   eval_every_n: 5
@@ -81,4 +81,4 @@ test:
   text_encoder_batch_size: 36
   bias: 0.001
   pretrain: False
-  load_model:  YOUR_PATH
+  load_model:  /scratch/rpp/C2Csetup/ZSCAR_C2C_2026/log/c2c_enhance_csp/0/best.pt

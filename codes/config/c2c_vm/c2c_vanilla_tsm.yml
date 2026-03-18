@@ -6,9 +6,10 @@ model:
 data:
   dataset: sth-com
   #set as your own path
-  dataset_path: "/data/Disk_B/action_data/SS_data/somethingv2/20bn-something-something-v2-frames/" #YOUR_PATH
+  dataset_path: "/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/codes/data_split/frames/" #YOUR_PATH
   num_frames: 8
   num_workers: 4
+  split_root: "/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/codes/data_split/sth_com"
 
 #======compositional module setting======
 compcos:
@@ -44,7 +45,7 @@ train:
   val_epochs_ts: 45
   warmup: 3
   epoch_start: 0
-  save_path: './log/c2c_vanilla_tsm' #mofify to YOUR PATH
+  save_path: '/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/log/c2c_vanilla_tsm' #mofify to YOUR PATH
   load_model: False
   best_model_metric: AUC     #best_unseen  best_seen AUC best_loss best_hm
   eval_every_n: 5

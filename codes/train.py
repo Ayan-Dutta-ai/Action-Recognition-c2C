@@ -118,8 +118,14 @@ if __name__ == "__main__":
     config_path = os.path.join(config.save_path, "config.yml")
     shutil.copyfile(config.config, config_path)
 
-    shutil.copytree('/media/sda1_acces/ZSCAR_code_2026/ZSCAR_C2C_2026/codes/models', os.path.join(config.save_path, "models"))
-    shutil.copy('/media/sda1_acces/ZSCAR_code_2026/ZSCAR_C2C_2026/codes/train_models.py', config.save_path)
+    models_src = os.path.join(os.path.dirname(__file__), 'models')
+    models_dst = os.path.join(config.save_path, "models")
+    if os.path.exists(models_dst):
+        shutil.rmtree(models_dst)
+    shutil.copytree(models_src, models_dst)
+    
+    train_models_src = os.path.join(os.path.dirname(__file__), 'train_models.py')
+    shutil.copy(train_models_src, config.save_path)
     train_model(model, optimizer, lr_scheduler, config, train_dataset, val_dataset, test_dataset, scaler)
 
     print("done!")

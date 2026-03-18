@@ -1,0 +1,20 @@
+# Python cache artifacts
+__pycache__/
+*.py[cod]
+
+# Local environment/editor noise
+.DS_Store
+.vscode/
+
+# Large local model artifacts
+codes/cc.en.300.bin
+codes/cc.en.300.bin.gz
+
+# Generated logs
+log/
+
+# Keep dataset directories, ignore their contents
+codes/data_split/clips/*
+!codes/data_split/clips/.gitkeep
+codes/data_split/frames/*
+!codes/data_split/frames/.gitkeep

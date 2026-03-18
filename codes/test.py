@@ -9,6 +9,7 @@ import numpy as np
 import torch
 import torch.backends.cudnn as cudnn
 from scipy.stats import hmean
+from scipy.integrate import trapezoid
 from torch.utils.data.dataloader import DataLoader
 from tqdm import tqdm
 import cv2
@@ -22,6 +23,7 @@ from dataset.com_video_dataset import CompositionVideoDataset
 from models.compositional_models import get_model
 # from model.dfsp import DFSP
 from opts import parser
+from utils.prediction_analysis import generate_prediction_analysis
 import yaml
 
 cudnn.benchmark = True
@@ -350,7 +352,7 @@ class Evaluator:
         seen_accuracy, unseen_accuracy = np.array(seen_accuracy), np.array(
             unseen_accuracy
         )
-        area = np.trapz(seen_accuracy, unseen_accuracy)
+        area = trapezoid(seen_accuracy, unseen_accuracy)
 
         for key in stats:
             stats[key] = float(stats[key].mean())
@@ -691,6 +693,13 @@ if __name__ == "__main__":
             result = result + key + "  " + \
                      str(round(test_stats[key], 4)) + "| "
         print(result)
+        analysis_dir = os.path.join(os.path.dirname(config.load_model), "prediction_analysis")
+        print("Generating prediction analysis at: {}".format(analysis_dir))
+        generate_prediction_analysis(
+            test_dataset, all_logits, all_attr_gt, all_obj_gt, all_pair_gt,
+            output_dir=analysis_dir,
+        )
+        print("Prediction analysis done.")
 
     results = {
         'val': val_stats,

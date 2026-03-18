@@ -6,6 +6,7 @@ import copy
 
 import torchvision.models.resnet
 from scipy.stats import hmean
+from scipy.integrate import trapezoid
 
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
@@ -551,7 +552,7 @@ class Evaluator:
         seen_accuracy.append(seen_match_max)
         unseen_accuracy.append(unseen_match_max)
         seen_accuracy, unseen_accuracy = np.array(seen_accuracy), np.array(unseen_accuracy)
-        area = np.trapz(seen_accuracy, unseen_accuracy)
+        area = trapezoid(seen_accuracy, unseen_accuracy)
 
         for key in stats:
             stats[key] = float(stats[key].mean())

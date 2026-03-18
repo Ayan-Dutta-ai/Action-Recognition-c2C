@@ -22,7 +22,20 @@ def load_fasttext_embeddings(vocab):
             vocab.append(current)
 
     import fasttext.util
-    ft=fasttext.load_model('/data/Disk_D/rongchang/ex_ideas/mappings/2023/com_act_rec/init_w//cc.en.300.bin')
+    import os
+    # Check if downloaded model exists
+    fasttext_path = '/scratch/rpp/C2Csetup/data/embeddings/cc.en.300.bin'
+    if not os.path.exists(fasttext_path):
+        print(f"Downloading fasttext model to {fasttext_path}...")
+        os.makedirs(os.path.dirname(fasttext_path), exist_ok=True)
+        fasttext.util.download_model('en', if_exists='ignore')
+        import glob
+        import shutil
+        models = glob.glob(os.path.expanduser('~/.fasttext/models/cc.en.300.bin'))
+        if models:
+            shutil.copy(models[0], fasttext_path)
+            print(f"Model ready at {fasttext_path}")
+    ft = fasttext.load_model(fasttext_path)
     embeds = []
     for k in vocab:
         if '_' in k:

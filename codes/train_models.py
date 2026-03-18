@@ -46,7 +46,7 @@ def cal_conditional(attr2idx, obj2idx, set_name, daset):
     return v_o_on_v, v_o_on_o
 
 
-def evaluate(model, dataset, config):
+def evaluate(model, dataset, config, return_logits=False):
     model.eval()
     evaluator = test.Evaluator(dataset, model=None)
     all_logits, all_attr_gt, all_obj_gt, all_pair_gt, loss_avg = test.predict_logits(
@@ -70,6 +70,8 @@ def evaluate(model, dataset, config):
         result = result + key + "  " + str(round(test_stats[key], 4)) + "| "
     print(result)
     model.train()
+    if return_logits:
+        return loss_avg, test_stats, all_logits, all_attr_gt, all_obj_gt, all_pair_gt
     return loss_avg, test_stats
 
 
@@ -253,7 +255,8 @@ def c2c_vanilla(model, optimizer, lr_scheduler, config, train_dataset, val_datas
             model.load_state_dict(torch.load(os.path.join(
                 config.save_path, "best.pt"
             )))
-            loss_avg, val_result = evaluate(model, test_dataset, config)
+            loss_avg, val_result, all_logits, all_attr_gt, all_obj_gt, all_pair_gt = evaluate(
+                model, test_dataset, config, return_logits=True)
             result = ""
             for key in val_result:
                 if key in key_set:
@@ -263,6 +266,14 @@ def c2c_vanilla(model, optimizer, lr_scheduler, config, train_dataset, val_datas
             print("Final Loss average on test dataset: {}".format(loss_avg))
             log_training.write('\n')
             log_training.write("Final Loss average on test dataset: {}\n".format(loss_avg))
+            from utils.prediction_analysis import generate_prediction_analysis
+            analysis_dir = os.path.join(config.save_path, "prediction_analysis")
+            print("Generating prediction analysis at: {}".format(analysis_dir))
+            generate_prediction_analysis(
+                test_dataset, all_logits, all_attr_gt, all_obj_gt, all_pair_gt,
+                output_dir=analysis_dir,
+            )
+            print("Prediction analysis done.")
 
 
 def c2c_enhance(model, optimizer, lr_scheduler, config, train_dataset, val_dataset, test_dataset,
@@ -524,7 +535,8 @@ def c2c_enhance(model, optimizer, lr_scheduler, config, train_dataset, val_datas
             model.load_state_dict(torch.load(os.path.join(
                 config.save_path, "best.pt"
             )))
-            loss_avg, val_result = evaluate(model, test_dataset, config)
+            loss_avg, val_result, all_logits, all_attr_gt, all_obj_gt, all_pair_gt = evaluate(
+                model, test_dataset, config, return_logits=True)
             result = ""
             # key_set = ["best_seen", "best_unseen", "AUC", "best_hm", "attr_acc", "obj_acc"]
             for key in val_result:
@@ -535,3 +547,11 @@ def c2c_enhance(model, optimizer, lr_scheduler, config, train_dataset, val_datas
             print("Final Loss average on test dataset: {}".format(loss_avg))
             log_training.write('\n')
             log_training.write("Final Loss average on test dataset: {}\n".format(loss_avg))
+            from utils.prediction_analysis import generate_prediction_analysis
+            analysis_dir = os.path.join(config.save_path, "prediction_analysis")
+            print("Generating prediction analysis at: {}".format(analysis_dir))
+            generate_prediction_analysis(
+                test_dataset, all_logits, all_attr_gt, all_obj_gt, all_pair_gt,
+                output_dir=analysis_dir,
+            )
+            print("Prediction analysis done.")

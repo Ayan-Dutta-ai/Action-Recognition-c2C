@@ -75,7 +75,8 @@ if __name__ == "__main__":
     log_test = open(os.path.join(config.logpath, 'test_log.txt'), 'w')
 
     print("Evaluating test dataset:")
-    loss_avg, val_result = evaluate(model, test_dataset, config)
+    loss_avg, val_result, all_logits, all_attr_gt, all_obj_gt, all_pair_gt = evaluate(
+        model, test_dataset, config, return_logits=True)
     result = ""
     key_set = [ "attr_acc", "obj_acc","ub_seen","ub_unseen","ub_all","best_seen", "best_unseen", "best_hm","AUC"]
     for key in key_set:
@@ -86,4 +87,13 @@ if __name__ == "__main__":
     print("Loss average on test dataset: {}".format(loss_avg))
     log_test.write('\n')
     log_test.write("Loss average on test dataset: {}\n".format(loss_avg))
+
+    from utils.prediction_analysis import generate_prediction_analysis
+    analysis_dir = os.path.join(config.logpath, "prediction_analysis")
+    print("Generating prediction analysis at: {}".format(analysis_dir))
+    generate_prediction_analysis(
+        test_dataset, all_logits, all_attr_gt, all_obj_gt, all_pair_gt,
+        output_dir=analysis_dir,
+    )
+    print("Prediction analysis done.")
     print("done!")
