@@ -107,6 +107,12 @@ if __name__ == "__main__":
     elif config.method == 'c2c_enhance':
         from train_models import c2c_enhance
         train_model = c2c_enhance
+    elif config.method == 'c2c_opmc':
+        from train_models import c2c_opmc
+        train_model = c2c_opmc
+    elif config.method == 'c2c_opmc_enhanced':
+        from train_models import c2c_opmc_enhanced
+        train_model = c2c_opmc_enhanced
     else:
         raise NotImplementedError
 

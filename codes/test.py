@@ -378,7 +378,7 @@ class Evaluator:
         return stats
 
 
-def  predict_logits(model, dataset, config):
+def  predict_logits(model, dataset, config, alpha=None):
     """Function to predict the cosine similarities between the
     images and the attribute-object representations. The function
     also returns the ground truth for attributes, objects, and pair
@@ -390,6 +390,9 @@ def  predict_logits(model, dataset, config):
         dataset (CompositionDataset): the composition dataset (validation/test)
         device (str): the device (either cpu/cuda:0)
         config (argparse.ArgumentParser): config/args
+        alpha (float, optional): Path-O weight used at inference:
+            final = alpha * path_o + (1-alpha) * path_v.
+            If None, model default fusion is used.
 
     Returns:
         tuple: the logits, attribute labels, object labels,
@@ -423,7 +426,21 @@ def  predict_logits(model, dataset, config):
             batch_target = data[3].cuda()
             # if config.framework == 'vlm':
 
-            predict = model(batch_img, pairs.repeat(torch.cuda.device_count(), 1))  # TODO Using nagetive sample
+            pair_tensor = pairs.repeat(torch.cuda.device_count(), 1)
+            if alpha is None:
+                predict = model(batch_img, pair_tensor)  # TODO Using nagetive sample
+            else:
+                predict = model(batch_img, pair_tensor, alpha=alpha)
+
+            # Test-Time Augmentation: horizontal flip + average logits.
+            # batch_img shape is (B, T, C, H, W); width is dim -1.
+            if getattr(config, "use_tta", False):
+                batch_img_flip = torch.flip(batch_img, dims=[-1])
+                if alpha is None:
+                    predict_flip = model(batch_img_flip, pair_tensor)
+                else:
+                    predict_flip = model(batch_img_flip, pair_tensor, alpha=alpha)
+                predict = (predict + predict_flip) * 0.5
             # else:
             #     predict = model(batch_img, pairs.repeat(torch.cuda.device_count(),1))
 
@@ -593,7 +610,9 @@ if __name__ == "__main__":
     offset = len(attributes)
 
     model = get_model(val_dataset, config)
-    model.load_state_dict(torch.load(config.load_model))
+    model.load_state_dict(torch.load(config.load_model), strict=False)
+    model = model.cuda()
+    model.eval()
 
     print('evaluating on the validation set')
     if config.open_world and config.threshold is None:
@@ -636,7 +655,7 @@ if __name__ == "__main__":
                     print('Threshold', best_th)
                     val_stats = copy.deepcopy(results)
     else:
-        best_th = config.threshold
+        best_th = getattr(config, 'threshold', None)
         evaluator = Evaluator(val_dataset, model=None)
         # feasibility_path = os.path.join(
         #     DIR_PATH, f'data/feasibility_{config.dataset}.pt')

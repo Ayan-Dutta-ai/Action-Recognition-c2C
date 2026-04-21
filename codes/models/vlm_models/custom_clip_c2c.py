@@ -194,7 +194,7 @@ class CustomCLIP(nn.Module):
         self.c2c_text_v = nn.Linear(cfg.feat_dim, cfg.emb_dim, bias=True)  # TODO
         self.c2c_text_o = nn.Linear(cfg.feat_dim, cfg.emb_dim, bias=True)  # TODO
 
-    def forward(self, video, pairs=None):
+    def forward(self, video, pairs=None, alpha=None):
         verb_prompts = self.verb_prompt_learner()
         verb_text_features = self.text_encoder(verb_prompts, self.verb_tokenized_prompts)
         verb_text_features=self.c2c_text_v(verb_text_features)
@@ -245,7 +245,12 @@ class CustomCLIP(nn.Module):
             return verb_logits, obj_logits, p_pair_v, p_pair_o, video_features, v_feat, o_feat, p_v_con_o, p_o_con_v
         else:
             verb_idx, obj_idx = pairs[:, 0], pairs[:, 1]
-            com_logits = p_pair_o[:, verb_idx, obj_idx] + p_pair_v[:, verb_idx, obj_idx]
+            pair_o_logits = p_pair_o[:, verb_idx, obj_idx]
+            pair_v_logits = p_pair_v[:, verb_idx, obj_idx]
+            if alpha is None:
+                com_logits = pair_o_logits + pair_v_logits
+            else:
+                com_logits = alpha * pair_o_logits + (1 - alpha) * pair_v_logits
             return com_logits
 
     def condition_module(self, v_feat_c, o_feat_c, v_emb, o_emb, n_o, b, c, n_v):

@@ -1,470 +1,354 @@
-import csv
+"""
+Prediction analysis module.
+Generates comprehensive analysis CSVs from model predictions.
+"""
 import os
+import torch
+import pandas as pd
 from collections import Counter, defaultdict
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import torch
 
-
-def _ensure_dir(path):
-    os.makedirs(path, exist_ok=True)
-
-
-def _pair_to_label(verb, obj):
-    return f"{verb} + {obj}"
-
-
-def _tensor_to_int_list(tensor_like):
-    if isinstance(tensor_like, torch.Tensor):
-        return [int(x) for x in tensor_like.cpu().tolist()]
-    return [int(x) for x in tensor_like]
-
-
-def _build_component_predictions(all_logits, dataset):
+def compute_conditional_probabilities(dataset):
     """
-    Build separate verb/object predictions from pair logits.
-    We use max-over-compositions per class so component correctness can differ
-    from pair top-1 correctness.
+    Compute P(obj|verb) and P(verb|obj) from training pairs.
     """
-    pair_attrs = torch.tensor([dataset.attr2idx[a] for a, _ in dataset.pairs], dtype=torch.long)
-    pair_objs = torch.tensor([dataset.obj2idx[o] for _, o in dataset.pairs], dtype=torch.long)
-
-    # Top-1 pair prediction.
-    pred_pair_idx = torch.argmax(all_logits, dim=1)
-    pred_attr_from_pair = pair_attrs[pred_pair_idx]
-    pred_obj_from_pair = pair_objs[pred_pair_idx]
-
-    # Component predictions from pair-score marginals.
     num_attrs = len(dataset.attrs)
     num_objs = len(dataset.objs)
-    n = all_logits.shape[0]
 
-    attr_scores = torch.full((n, num_attrs), -1e10, dtype=all_logits.dtype)
-    obj_scores = torch.full((n, num_objs), -1e10, dtype=all_logits.dtype)
+    attr_obj_count = torch.zeros(num_attrs, num_objs)
+    for (attr, obj) in dataset.train_pairs:
+        attr_idx = dataset.attr2idx[attr]
+        obj_idx = dataset.obj2idx[obj]
+        attr_obj_count[attr_idx, obj_idx] += 1
 
-    for attr_idx in range(num_attrs):
-        mask = pair_attrs == attr_idx
-        attr_scores[:, attr_idx] = all_logits[:, mask].max(dim=1).values
+    attr_totals = attr_obj_count.sum(dim=1, keepdim=True)
+    attr_totals[attr_totals == 0] = 1
+    p_obj_given_attr = attr_obj_count / attr_totals
 
+    obj_totals = attr_obj_count.sum(dim=0, keepdim=True)
+    obj_totals[obj_totals == 0] = 1
+    p_attr_given_obj = (attr_obj_count / obj_totals).T
+
+    return p_obj_given_attr, p_attr_given_obj
+
+
+def build_pair_to_indices(dataset):
+    """Build mappings from verb/object indices to pair indices."""
+    verb_to_pairs = defaultdict(list)
+    obj_to_pairs = defaultdict(list)
+
+    for pair_idx, (verb, obj) in enumerate(dataset.pairs):
+        verb_idx = dataset.attr2idx[verb]
+        obj_idx = dataset.obj2idx[obj]
+        verb_to_pairs[verb_idx].append(pair_idx)
+        obj_to_pairs[obj_idx].append(pair_idx)
+
+    return verb_to_pairs, obj_to_pairs
+
+
+def extract_verb_obj_logits(pair_logits, dataset, verb_to_pairs, obj_to_pairs):
+    """
+    Extract verb and object logits from pair logits by PROPER marginalization.
+
+    For truly independent predictions, we need to marginalize (sum) over the
+    other dimension, NOT take max. Using max causes independent predictions
+    to be biased toward the final pair prediction.
+
+    Independent verb: argmax_v sum_o P(v, o)
+    Independent obj:  argmax_o sum_v P(v, o)
+
+    We use logsumexp on logits which is equivalent to summing probabilities.
+    """
+    num_verbs = len(dataset.attrs)
+    num_objs = len(dataset.objs)
+
+    # Initialize with -inf (log(0))
+    verb_logits = torch.full((num_verbs,), float('-inf'))
+    obj_logits = torch.full((num_objs,), float('-inf'))
+
+    # Marginalize over objects to get verb logits
+    # P(verb) = sum_obj P(verb, obj)
+    # In log space: log P(verb) = logsumexp_obj log P(verb, obj)
+    for verb_idx in range(num_verbs):
+        if verb_idx in verb_to_pairs and verb_to_pairs[verb_idx]:
+            pair_indices = verb_to_pairs[verb_idx]
+            # Use logsumexp for proper marginalization (summing probabilities)
+            verb_logits[verb_idx] = torch.logsumexp(pair_logits[pair_indices], dim=0)
+
+    # Marginalize over verbs to get object logits
+    # P(obj) = sum_verb P(verb, obj)
     for obj_idx in range(num_objs):
-        mask = pair_objs == obj_idx
-        obj_scores[:, obj_idx] = all_logits[:, mask].max(dim=1).values
+        if obj_idx in obj_to_pairs and obj_to_pairs[obj_idx]:
+            pair_indices = obj_to_pairs[obj_idx]
+            # Use logsumexp for proper marginalization (summing probabilities)
+            obj_logits[obj_idx] = torch.logsumexp(pair_logits[pair_indices], dim=0)
 
-    pred_attr_component = torch.argmax(attr_scores, dim=1)
-    pred_obj_component = torch.argmax(obj_scores, dim=1)
-
-    return {
-        "pred_pair_idx": pred_pair_idx,
-        "pred_attr_from_pair": pred_attr_from_pair,
-        "pred_obj_from_pair": pred_obj_from_pair,
-        "pred_attr_component": pred_attr_component,
-        "pred_obj_component": pred_obj_component,
-    }
-
-
-def _write_csv(path, fieldnames, rows):
-    with open(path, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-def _plot_occurrence_vs_correct(stats_rows, item_key, title, output_path, top_n=30):
-    if not stats_rows:
-        return
-
-    rows_sorted = sorted(stats_rows, key=lambda x: x["total"], reverse=True)[:top_n]
-    labels = [r[item_key] for r in rows_sorted]
-    totals = [r["total"] for r in rows_sorted]
-    corrects = [r["correct"] for r in rows_sorted]
-
-    fig_w = max(12, min(20, int(len(labels) * 0.5) + 6))
-    plt.figure(figsize=(fig_w, 6))
-
-    x = range(len(labels))
-    plt.bar(x, totals, label="occurrence", color="#8ecae6")
-    plt.bar(x, corrects, label="correct", color="#219ebc")
-
-    plt.xticks(list(x), labels, rotation=65, ha="right", fontsize=8)
-    plt.ylabel("Count")
-    plt.title(title)
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(output_path, dpi=180)
-    plt.close()
-
-
-def _build_count_rows(total_counter, correct_counter, key_name):
-    rows = []
-    for key, total in sorted(total_counter.items(), key=lambda x: (-x[1], x[0])):
-        correct = int(correct_counter.get(key, 0))
-        acc = (100.0 * correct / total) if total > 0 else 0.0
-        rows.append({key_name: key, "total": int(total), "correct": correct, "accuracy_pct": round(acc, 3)})
-    return rows
-
-
-def _aggregate_confusions(sample_rows, split_name):
-    verb_counter = Counter()
-    obj_counter = Counter()
-    pair_counter = Counter()
-
-    for row in sample_rows:
-        if row["split_group"] != split_name:
-            continue
-        if row["pair_correct"] == 1:
-            continue
-
-        gt_v = row["gt_verb"]
-        gt_o = row["gt_object"]
-        # For verb/object confusion we track the component predictor's output
-        # (pred_component_verb/object) because component_verb_correct /
-        # component_object_correct are derived from that predictor.
-        # For pair-level confusion we use the top-1 pair predictor's output.
-        comp_pr_v = row["pred_component_verb"]
-        comp_pr_o = row["pred_component_object"]
-        pair_pr_v = row["pred_pair_verb"]
-        pair_pr_o = row["pred_pair_object"]
-
-        if row["component_verb_correct"] == 0:
-            verb_counter[(gt_v, comp_pr_v)] += 1
-        if row["component_object_correct"] == 0:
-            obj_counter[(gt_o, comp_pr_o)] += 1
-        pair_counter[((gt_v, gt_o), (pair_pr_v, pair_pr_o))] += 1
-
-    return verb_counter, obj_counter, pair_counter
-
-
-def _write_per_video_failures(output_dir, split_name, sample_rows):
-    """
-    Write three per-video failure CSVs for one split (seen / unseen):
-      {split}_verb_failure_per_video.csv    – rows where verb component prediction is wrong
-      {split}_object_failure_per_video.csv  – rows where object component prediction is wrong
-      {split}_composition_failure_per_video.csv – rows where top-1 pair prediction is wrong
-    """
-    subset = [r for r in sample_rows if r["split_group"] == split_name]
-
-    # --- verb failures (Req 1) ---
-    verb_fail_rows = [
-        {
-            "video_id": r["video_id"],
-            "split_group": r["split_group"],
-            "gt_verb": r["gt_verb"],
-            "confused_with_verb": r["pred_component_verb"],
-        }
-        for r in subset if r["component_verb_correct"] == 0
-    ]
-    _write_csv(
-        os.path.join(output_dir, f"{split_name}_verb_failure_per_video.csv"),
-        ["video_id", "split_group", "gt_verb", "confused_with_verb"],
-        verb_fail_rows,
-    )
-
-    # --- object failures ---
-    obj_fail_rows = [
-        {
-            "video_id": r["video_id"],
-            "split_group": r["split_group"],
-            "gt_object": r["gt_object"],
-            "confused_with_object": r["pred_component_object"],
-        }
-        for r in subset if r["component_object_correct"] == 0
-    ]
-    _write_csv(
-        os.path.join(output_dir, f"{split_name}_object_failure_per_video.csv"),
-        ["video_id", "split_group", "gt_object", "confused_with_object"],
-        obj_fail_rows,
-    )
-
-    # --- composition failures (Req 2) ---
-    comp_fail_rows = [
-        {
-            "video_id": r["video_id"],
-            "split_group": r["split_group"],
-            "gt_pair": r["gt_pair"],
-            "confused_with_pair": r["pred_pair"],
-            "gt_verb": r["gt_verb"],
-            "gt_object": r["gt_object"],
-            "pred_pair_verb": r["pred_pair_verb"],
-            "pred_pair_object": r["pred_pair_object"],
-        }
-        for r in subset if r["pair_correct"] == 0
-    ]
-    _write_csv(
-        os.path.join(output_dir, f"{split_name}_composition_failure_per_video.csv"),
-        ["video_id", "split_group", "gt_pair", "confused_with_pair",
-         "gt_verb", "gt_object", "pred_pair_verb", "pred_pair_object"],
-        comp_fail_rows,
-    )
-
-
-def _write_confusion_tables(output_dir, split_name, verb_counter, obj_counter, pair_counter):
-    verb_rows = []
-    for (gt_v, pr_v), cnt in verb_counter.most_common():
-        verb_rows.append({
-            "split_group": split_name,
-            "gt_verb": gt_v,
-            "confused_with_verb": pr_v,
-            "count": int(cnt),
-        })
-
-    obj_rows = []
-    for (gt_o, pr_o), cnt in obj_counter.most_common():
-        obj_rows.append({
-            "split_group": split_name,
-            "gt_object": gt_o,
-            "confused_with_object": pr_o,
-            "count": int(cnt),
-        })
-
-    pair_rows = []
-    for ((gt_v, gt_o), (pr_v, pr_o)), cnt in pair_counter.most_common():
-        pair_rows.append({
-            "split_group": split_name,
-            "gt_pair": _pair_to_label(gt_v, gt_o),
-            "confused_with_pair": _pair_to_label(pr_v, pr_o),
-            "gt_verb": gt_v,
-            "gt_object": gt_o,
-            "pred_verb": pr_v,
-            "pred_object": pr_o,
-            "count": int(cnt),
-        })
-
-    _write_csv(
-        os.path.join(output_dir, f"{split_name}_verb_confusions.csv"),
-        ["split_group", "gt_verb", "confused_with_verb", "count"],
-        verb_rows,
-    )
-    _write_csv(
-        os.path.join(output_dir, f"{split_name}_object_confusions.csv"),
-        ["split_group", "gt_object", "confused_with_object", "count"],
-        obj_rows,
-    )
-    _write_csv(
-        os.path.join(output_dir, f"{split_name}_composition_confusions.csv"),
-        ["split_group", "gt_pair", "confused_with_pair", "gt_verb", "gt_object", "pred_verb", "pred_object", "count"],
-        pair_rows,
-    )
-
-
-def _build_compositional_error_rows(sample_rows):
-    pair_stats = defaultdict(lambda: {
-        "total": 0,
-        "seen_count": 0,
-        "unseen_count": 0,
-        "seen_comp_fail": 0,
-        "unseen_comp_fail": 0,
-    })
-
-    for row in sample_rows:
-        key = (row["gt_verb"], row["gt_object"])
-        stats = pair_stats[key]
-        stats["total"] += 1
-
-        split_group = row["split_group"]
-        if split_group == "seen":
-            stats["seen_count"] += 1
-        else:
-            stats["unseen_count"] += 1
-
-        # Composition failure despite correct component predictions.
-        if row["component_both_correct"] == 1 and row["pair_correct"] == 0:
-            if split_group == "seen":
-                stats["seen_comp_fail"] += 1
-            else:
-                stats["unseen_comp_fail"] += 1
-
-    rows = []
-    for (verb, obj), stats in pair_stats.items():
-        rows.append({
-            "verb": verb,
-            "object": obj,
-            "total frequency": int(stats["total"]),
-            "seen count": int(stats["seen_count"]),
-            "unseen count": int(stats["unseen_count"]),
-            "seen: correct verb & object but wrong composition": int(stats["seen_comp_fail"]),
-            "unseen: correct verb & object but wrong composition": int(stats["unseen_comp_fail"]),
-        })
-
-    rows.sort(key=lambda r: (r["total frequency"], r["verb"], r["object"]))
-    return rows
+    return verb_logits, obj_logits
 
 
 def generate_prediction_analysis(dataset, all_logits, all_attr_gt, all_obj_gt, all_pair_gt, output_dir):
     """
-    Produce requested analysis artifacts.
-    Saves:
-      - per_video_predictions.csv
-      - seen/unseen_verb_confusions.csv          (aggregated: which verb confused with which)
-      - seen/unseen_object_confusions.csv        (aggregated: which object confused with which)
-      - seen/unseen_composition_confusions.csv   (aggregated: which composition confused with which)
-      - seen/unseen_verb_failure_per_video.csv   (per-video: video_id + gt_verb + confused_with_verb)
-      - seen/unseen_object_failure_per_video.csv (per-video: video_id + gt_object + confused_with_object)
-      - seen/unseen_composition_failure_per_video.csv (per-video: video_id + gt_pair + confused_with_pair)
-    - pair_compositional_error_analysis.csv
-      - seen/unseen occurrence-vs-correct CSV + plots for verb/object/composition
-      - analysis_summary.txt
+    Generate all analysis files from model logits and ground truth.
+
+    Args:
+        dataset: test dataset
+        all_logits: tensor of shape (num_samples, num_pairs)
+        all_attr_gt: ground truth verb indices
+        all_obj_gt: ground truth object indices
+        all_pair_gt: ground truth pair indices
+        output_dir: directory to save analysis files
     """
-    _ensure_dir(output_dir)
-    plot_dir = os.path.join(output_dir, "plots")
-    _ensure_dir(plot_dir)
+    print(f"Generating comprehensive analysis in: {output_dir}\n")
+    os.makedirs(output_dir, exist_ok=True)
 
-    gt_attr = _tensor_to_int_list(all_attr_gt)
-    gt_obj = _tensor_to_int_list(all_obj_gt)
-    gt_pair = _tensor_to_int_list(all_pair_gt)
+    # Compute conditional probabilities from training pairs
+    p_obj_given_attr, p_attr_given_obj = compute_conditional_probabilities(dataset)
+    verb_to_pairs, obj_to_pairs = build_pair_to_indices(dataset)
 
-    preds = _build_component_predictions(all_logits.cpu(), dataset)
-    pred_pair_idx = _tensor_to_int_list(preds["pred_pair_idx"])
-    pred_attr_pair = _tensor_to_int_list(preds["pred_attr_from_pair"])
-    pred_obj_pair = _tensor_to_int_list(preds["pred_obj_from_pair"])
-    pred_attr_comp = _tensor_to_int_list(preds["pred_attr_component"])
-    pred_obj_comp = _tensor_to_int_list(preds["pred_obj_component"])
+    # Metadata
+    pairs = dataset.pairs
+    train_pairs = set(dataset.train_pairs)
+    test_pairs = set(dataset.test_pairs)
+    unseen_pairs_test = test_pairs - train_pairs
 
-    # DataLoader in testing uses shuffle=False, so sample order matches dataset.data.
-    sample_ids = [item[0] for item in dataset.data]
+    # Storage
+    prob_correct_rows = []
+    prob_incorrect_rows = []
 
-    train_pair_set = set(dataset.train_pairs)
-    idx2attr = {v: k for k, v in dataset.attr2idx.items()}
-    idx2obj = {v: k for k, v in dataset.obj2idx.items()}
-    idx2pair = {v: k for k, v in dataset.pair2idx.items()}
+    verb_conf = Counter()
+    obj_conf = Counter()
+    seen_comp_conf = Counter()
+    unseen_comp_conf = Counter()
 
-    sample_rows = []
-    for i in range(len(sample_ids)):
-        gt_attr_idx = gt_attr[i]
-        gt_obj_idx = gt_obj[i]
-        gt_pair_idx = gt_pair[i]
+    seen_verb_total = Counter()
+    seen_verb_correct = Counter()
+    unseen_verb_total = Counter()
+    unseen_verb_correct = Counter()
 
-        pr_attr_pair_idx = pred_attr_pair[i]
-        pr_obj_pair_idx = pred_obj_pair[i]
-        pr_attr_comp_idx = pred_attr_comp[i]
-        pr_obj_comp_idx = pred_obj_comp[i]
+    seen_obj_total = Counter()
+    seen_obj_correct = Counter()
+    unseen_obj_total = Counter()
+    unseen_obj_correct = Counter()
 
-        gt_verb = idx2attr[gt_attr_idx]
-        gt_object = idx2obj[gt_obj_idx]
-        gt_pair_name = _pair_to_label(gt_verb, gt_object)
+    seen_comp_total = Counter()
+    seen_comp_correct = Counter()
+    unseen_comp_total = Counter()
+    unseen_comp_correct = Counter()
 
-        pred_pair = idx2pair[pred_pair_idx[i]]
-        pred_pair_verb, pred_pair_object = pred_pair
+    pair_stats = defaultdict(lambda: {
+        'seen_count': 0, 'unseen_count': 0,
+        'seen_correct': 0, 'unseen_correct': 0,
+        'seen_comp_fail': 0, 'unseen_comp_fail': 0,
+    })
 
-        split_group = "seen" if (gt_verb, gt_object) in train_pair_set else "unseen"
-        pair_correct = int(pred_pair_idx[i] == gt_pair_idx)
-        comp_verb_correct = int(pr_attr_comp_idx == gt_attr_idx)
-        comp_obj_correct = int(pr_obj_comp_idx == gt_obj_idx)
-        comp_both_correct = int(comp_verb_correct == 1 and comp_obj_correct == 1)
+    attr2idx_inv = {v: k for k, v in dataset.attr2idx.items()}
+    obj2idx_inv = {v: k for k, v in dataset.obj2idx.items()}
+
+    num_samples = len(all_logits)
+
+    for i in range(num_samples):
+        gt_verb_idx = int(all_attr_gt[i])
+        gt_obj_idx = int(all_obj_gt[i])
+        gt_pair_idx = int(all_pair_gt[i])
+
+        gt_verb_str = attr2idx_inv[gt_verb_idx]
+        gt_obj_str = obj2idx_inv[gt_obj_idx]
+        gt_pair = (gt_verb_str, gt_obj_str)
+
+        is_unseen = gt_pair in unseen_pairs_test
+
+        pair_logits = all_logits[i].cpu()
+        verb_logits, obj_logits = extract_verb_obj_logits(
+            pair_logits, dataset, verb_to_pairs, obj_to_pairs
+        )
+
+        pred_verb_prob, pred_verb_idx = torch.max(verb_logits, 0)
+        pred_obj_prob, pred_obj_idx = torch.max(obj_logits, 0)
+        pred_pair_prob, pred_pair_idx = torch.max(pair_logits, 0)
+
+        pred_verb_str = attr2idx_inv[pred_verb_idx.item()]
+        pred_obj_str = obj2idx_inv[pred_obj_idx.item()]
+        final_verb_str, final_obj_str = pairs[pred_pair_idx.item()]
+
+        # Conditional probabilities
+        p_obj_given_verb = p_obj_given_attr[pred_verb_idx.item()]
+        p_verb_given_obj = p_attr_given_obj[pred_obj_idx.item()]
+
+        best_obj_for_verb_idx = p_obj_given_verb.argmax().item()
+        best_obj_for_verb_prob = p_obj_given_verb.max().item()
+        best_obj_for_verb_str = obj2idx_inv[best_obj_for_verb_idx]
+
+        best_verb_for_obj_idx = p_verb_given_obj.argmax().item()
+        best_verb_for_obj_prob = p_verb_given_obj.max().item()
+        best_verb_for_obj_str = attr2idx_inv[best_verb_for_obj_idx]
+
+        # Path probabilities
+        verb_softmax = torch.softmax(verb_logits, 0)
+        obj_softmax = torch.softmax(obj_logits, 0)
+        pair_softmax = torch.softmax(pair_logits, 0)
+
+        path_v_verb = pred_verb_str
+        path_v_obj = best_obj_for_verb_str
+        path_v_prob = verb_softmax[pred_verb_idx].item() * best_obj_for_verb_prob
+
+        path_o_verb = best_verb_for_obj_str
+        path_o_obj = pred_obj_str
+        path_o_prob = obj_softmax[pred_obj_idx].item() * best_verb_for_obj_prob
+
+        final_combined_prob = pair_softmax[pred_pair_idx].item()
+
+        # Correctness
+        pair_correct = (final_verb_str == gt_verb_str) and (final_obj_str == gt_obj_str)
+        comp_verb_correct = (pred_verb_str == gt_verb_str)
+        comp_obj_correct = (pred_obj_str == gt_obj_str)
+        comp_both_correct = comp_verb_correct and comp_obj_correct
 
         row = {
-            "video_id": sample_ids[i],
-            "split_group": split_group,
-            "gt_verb": gt_verb,
-            "gt_object": gt_object,
-            "gt_pair": gt_pair_name,
-            "pred_pair_verb": pred_pair_verb,
-            "pred_pair_object": pred_pair_object,
-            "pred_pair": _pair_to_label(pred_pair_verb, pred_pair_object),
-            "pred_component_verb": idx2attr[pr_attr_comp_idx],
-            "pred_component_object": idx2obj[pr_obj_comp_idx],
-            "pair_correct": pair_correct,
-            "component_verb_correct": comp_verb_correct,
-            "component_object_correct": comp_obj_correct,
-            "component_both_correct": comp_both_correct,
+            'gt_verb': gt_verb_str,
+            'gt_object': gt_obj_str,
+            'pred_verb': pred_verb_str,
+            'pred_verb_prob': pred_verb_prob.item(),
+            'pred_object': pred_obj_str,
+            'pred_object_prob': pred_obj_prob.item(),
+            'best_obj_for_verb': best_obj_for_verb_str,
+            'P(obj|verb)': best_obj_for_verb_prob,
+            'best_verb_for_obj': best_verb_for_obj_str,
+            'P(verb|obj)': best_verb_for_obj_prob,
+            'path_o_verb': path_o_verb,
+            'path_o_object': path_o_obj,
+            'path_o_prob': path_o_prob,
+            'path_v_verb': path_v_verb,
+            'path_v_object': path_v_obj,
+            'path_v_prob': path_v_prob,
+            'final_verb': final_verb_str,
+            'final_object': final_obj_str,
+            'final_combined_prob': final_combined_prob,
+            'correct': pair_correct,
         }
-        sample_rows.append(row)
 
-    _write_csv(
-        os.path.join(output_dir, "per_video_predictions.csv"),
-        [
-            "video_id", "split_group", "gt_verb", "gt_object", "gt_pair",
-            "pred_pair_verb", "pred_pair_object", "pred_pair",
-            "pred_component_verb", "pred_component_object",
-            "pair_correct", "component_verb_correct", "component_object_correct", "component_both_correct"
-        ],
-        sample_rows,
-    )
+        if pair_correct:
+            prob_correct_rows.append(row)
+        else:
+            prob_incorrect_rows.append(row)
 
-    pair_compositional_rows = _build_compositional_error_rows(sample_rows)
-    _write_csv(
-        os.path.join(output_dir, "pair_compositional_error_analysis.csv"),
-        [
-            "verb",
-            "object",
-            "total frequency",
-            "seen count",
-            "unseen count",
-            "seen: correct verb & object but wrong composition",
-            "unseen: correct verb & object but wrong composition",
-        ],
-        pair_compositional_rows,
-    )
+        # Track confusions
+        if not pair_correct:
+            if final_verb_str != gt_verb_str:
+                verb_conf[(gt_verb_str, final_verb_str)] += 1
+            if final_obj_str != gt_obj_str:
+                obj_conf[(gt_obj_str, final_obj_str)] += 1
+            if is_unseen:
+                unseen_comp_conf[(gt_pair, (final_verb_str, final_obj_str))] += 1
+            else:
+                seen_comp_conf[(gt_pair, (final_verb_str, final_obj_str))] += 1
 
-    # 1-2) Confusions for seen and unseen separately.
-    for split_name in ["seen", "unseen"]:
-        verb_counter, obj_counter, pair_counter = _aggregate_confusions(sample_rows, split_name)
-        _write_confusion_tables(output_dir, split_name, verb_counter, obj_counter, pair_counter)
-        _write_per_video_failures(output_dir, split_name, sample_rows)
+        # Track occurrence
+        if is_unseen:
+            unseen_verb_total[gt_verb_str] += 1
+            if comp_verb_correct:
+                unseen_verb_correct[gt_verb_str] += 1
+            unseen_obj_total[gt_obj_str] += 1
+            if comp_obj_correct:
+                unseen_obj_correct[gt_obj_str] += 1
+            comp_label = f"{gt_verb_str} + {gt_obj_str}"
+            unseen_comp_total[comp_label] += 1
+            if pair_correct:
+                unseen_comp_correct[comp_label] += 1
+        else:
+            seen_verb_total[gt_verb_str] += 1
+            if comp_verb_correct:
+                seen_verb_correct[gt_verb_str] += 1
+            seen_obj_total[gt_obj_str] += 1
+            if comp_obj_correct:
+                seen_obj_correct[gt_obj_str] += 1
+            comp_label = f"{gt_verb_str} + {gt_obj_str}"
+            seen_comp_total[comp_label] += 1
+            if pair_correct:
+                seen_comp_correct[comp_label] += 1
 
-    # 4) Occurrence vs correctness for verb/object/composition per split.
-    summary_lines = []
-    for split_name in ["seen", "unseen"]:
-        subset = [r for r in sample_rows if r["split_group"] == split_name]
+        # Track pair stats
+        stats = pair_stats[gt_pair]
+        if is_unseen:
+            stats['unseen_count'] += 1
+            if pair_correct:
+                stats['unseen_correct'] += 1
+            if comp_both_correct and not pair_correct:
+                stats['unseen_comp_fail'] += 1
+        else:
+            stats['seen_count'] += 1
+            if pair_correct:
+                stats['seen_correct'] += 1
+            if comp_both_correct and not pair_correct:
+                stats['seen_comp_fail'] += 1
 
-        verb_total = Counter(r["gt_verb"] for r in subset)
-        verb_correct = Counter(r["gt_verb"] for r in subset if r["component_verb_correct"] == 1)
+    # Save files
+    print("Saving probability analysis files...")
+    df_correct = pd.DataFrame(prob_correct_rows)
+    df_incorrect = pd.DataFrame(prob_incorrect_rows)
+    df_correct.to_csv(os.path.join(output_dir, 'probability_analysis_correct.csv'), index=False)
+    df_incorrect.to_csv(os.path.join(output_dir, 'probability_analysis_incorrect.csv'), index=False)
+    print(f"   probability_analysis_correct.csv ({len(df_correct)} samples)")
+    print(f"   probability_analysis_incorrect.csv ({len(df_incorrect)} samples)")
 
-        obj_total = Counter(r["gt_object"] for r in subset)
-        obj_correct = Counter(r["gt_object"] for r in subset if r["component_object_correct"] == 1)
+    print("Saving confusion matrices...")
+    def save_conf_matrix(conf_counter, name, headers):
+        if not conf_counter:
+            return
+        data = [(*k, v) for k, v in conf_counter.most_common()]
+        df = pd.DataFrame(data, columns=headers)
+        df.to_csv(os.path.join(output_dir, f'{name}.csv'), index=False)
+        print(f"   {name}.csv ({len(df)} pairs)")
 
-        pair_total = Counter(r["gt_pair"] for r in subset)
-        pair_correct = Counter(r["gt_pair"] for r in subset if r["pair_correct"] == 1)
+    save_conf_matrix(verb_conf, 'verb_confusions', ['gt_verb', 'confused_with_verb', 'count'])
+    save_conf_matrix(obj_conf, 'object_confusions', ['gt_object', 'confused_with_object', 'count'])
 
-        verb_rows = _build_count_rows(verb_total, verb_correct, "verb")
-        obj_rows = _build_count_rows(obj_total, obj_correct, "object")
-        pair_rows = _build_count_rows(pair_total, pair_correct, "composition")
+    if seen_comp_conf:
+        data = [((k[0][0], k[0][1], k[1][0], k[1][1]), v) for k, v in seen_comp_conf.most_common()]
+        df = pd.DataFrame([(k[0], k[1], k[2], k[3], v) for k, v in data],
+                         columns=['gt_verb', 'gt_object', 'confused_with_verb', 'confused_with_object', 'count'])
+        df.to_csv(os.path.join(output_dir, 'seen_composition_confusions.csv'), index=False)
+        print(f"   seen_composition_confusions.csv ({len(df)} pairs)")
 
-        _write_csv(
-            os.path.join(output_dir, f"{split_name}_verb_occurrence_vs_correct.csv"),
-            ["verb", "total", "correct", "accuracy_pct"],
-            verb_rows,
-        )
-        _write_csv(
-            os.path.join(output_dir, f"{split_name}_object_occurrence_vs_correct.csv"),
-            ["object", "total", "correct", "accuracy_pct"],
-            obj_rows,
-        )
-        _write_csv(
-            os.path.join(output_dir, f"{split_name}_composition_occurrence_vs_correct.csv"),
-            ["composition", "total", "correct", "accuracy_pct"],
-            pair_rows,
-        )
+    if unseen_comp_conf:
+        data = [((k[0][0], k[0][1], k[1][0], k[1][1]), v) for k, v in unseen_comp_conf.most_common()]
+        df = pd.DataFrame([(k[0], k[1], k[2], k[3], v) for k, v in data],
+                         columns=['gt_verb', 'gt_object', 'confused_with_verb', 'confused_with_object', 'count'])
+        df.to_csv(os.path.join(output_dir, 'unseen_composition_confusions.csv'), index=False)
+        print(f"   unseen_composition_confusions.csv ({len(df)} pairs)")
 
-        _plot_occurrence_vs_correct(
-            verb_rows,
-            "verb",
-            f"{split_name.title()} Verb: Occurrence vs Correct",
-            os.path.join(plot_dir, f"{split_name}_verb_occurrence_vs_correct.png"),
-        )
-        _plot_occurrence_vs_correct(
-            obj_rows,
-            "object",
-            f"{split_name.title()} Object: Occurrence vs Correct",
-            os.path.join(plot_dir, f"{split_name}_object_occurrence_vs_correct.png"),
-        )
-        _plot_occurrence_vs_correct(
-            pair_rows,
-            "composition",
-            f"{split_name.title()} Composition: Occurrence vs Correct",
-            os.path.join(plot_dir, f"{split_name}_composition_occurrence_vs_correct.png"),
-        )
+    print("Saving occurrence vs. correctness files...")
+    def save_occurrence_csv(total_counter, correct_counter, name, item_name):
+        rows = []
+        for item, total in total_counter.items():
+            correct = correct_counter[item]
+            acc = (correct / total * 100) if total > 0 else 0
+            rows.append({item_name: item, 'total': total, 'correct': correct, 'accuracy_pct': acc})
+        df = pd.DataFrame(rows)
+        df.to_csv(os.path.join(output_dir, name), index=False)
+        print(f"   {name} ({len(df)} items)")
 
-        summary_lines.append(f"{split_name}: samples={len(subset)}")
-        summary_lines.append(f"{split_name}: verb_classes={len(verb_rows)}, object_classes={len(obj_rows)}, composition_classes={len(pair_rows)}")
+    save_occurrence_csv(seen_verb_total, seen_verb_correct, 'seen_verb_occurrence_vs_correct.csv', 'verb')
+    save_occurrence_csv(unseen_verb_total, unseen_verb_correct, 'unseen_verb_occurrence_vs_correct.csv', 'verb')
+    save_occurrence_csv(seen_obj_total, seen_obj_correct, 'seen_object_occurrence_vs_correct.csv', 'object')
+    save_occurrence_csv(unseen_obj_total, unseen_obj_correct, 'unseen_object_occurrence_vs_correct.csv', 'object')
+    save_occurrence_csv(seen_comp_total, seen_comp_correct, 'seen_composition_occurrence_vs_correct.csv', 'composition')
+    save_occurrence_csv(unseen_comp_total, unseen_comp_correct, 'unseen_composition_occurrence_vs_correct.csv', 'composition')
 
-    total_comp_fail = sum(
-        r["seen: correct verb & object but wrong composition"] +
-        r["unseen: correct verb & object but wrong composition"]
-        for r in pair_compositional_rows
-    )
-    summary_lines.append(f"component-correct-but-pair-wrong={total_comp_fail}")
+    print("Saving pair compositional error analysis...")
+    comp_error_rows = []
+    for (verb, obj), stats in pair_stats.items():
+        comp_error_rows.append({
+            'verb': verb,
+            'object': obj,
+            'seen count': stats['seen_count'],
+            'unseen count': stats['unseen_count'],
+            'seen: correct verb & object but wrong composition': stats['seen_comp_fail'],
+            'unseen: correct verb & object but wrong composition': stats['unseen_comp_fail'],
+        })
 
-    with open(os.path.join(output_dir, "analysis_summary.txt"), "w") as f:
-        f.write("\n".join(summary_lines) + "\n")
+    if comp_error_rows:
+        df = pd.DataFrame(comp_error_rows)
+        df.to_csv(os.path.join(output_dir, 'pair_compositional_error_analysis.csv'), index=False)
+        print(f"   pair_compositional_error_analysis.csv ({len(df)} pairs)")
+
+    print("\nPrediction analysis complete!")

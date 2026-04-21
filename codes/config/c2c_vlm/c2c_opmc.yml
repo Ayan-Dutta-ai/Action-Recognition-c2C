@@ -1,0 +1,92 @@
+#======method setting======
+model:
+  framework: vlm
+  method: c2c_opmc
+  text_encoding_manner: component
+  backbone: "ViT-B/32"
+
+text:
+  text_input_type: template
+  input_template_verb: "A verb of  x"
+  input_template_obj: "An object of  x"
+  learn_input: true
+  learn_input_method: csp
+  verb_length_type: natural
+  ctx_init: true
+  text_lr: 0.0001
+  text_wd: 0.00001
+  ctx_length: 10
+
+data:
+  dataset: sth-com
+  dataset_path: "/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/codes/data_split/frames/"
+  split_root: "/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/codes/data_split/sth_com"
+  num_frames: 8
+  num_workers: 4
+
+#======compositional module setting======
+c2c:
+  nlayers: 2
+  fc_emb: 768,1024,1200
+  feat_dim: 512
+  emb_dim: 300
+  relu: False
+  cayley_init_scale: 0.01
+
+opmc:
+  lambda_components: 0.2
+  # Text-anchored InfoNCE: video features <-> stable text embedding anchors
+  # + queue of past video features as hard negatives. Replaces ClusPro/MCR²
+  # entirely (those never converged on this dataset).
+  lambda_text_contrastive: 0.1
+  text_contrastive_temperature: 0.07
+  text_queue_size: 4096
+  # EMA of model weights for evaluation (set 0 to disable).
+  ema_decay: 0.999
+  # Test-Time Augmentation: average logits over original + horizontal flip.
+  use_tta: True
+
+#======visual encoder setting======
+visual:
+  pretrained: CLIP
+  num_frames: 8
+  adapt_star_layer: 6
+  num_tadapter: 2
+  num_workers: 4
+  cosine_scale: 100
+  visual_lr: 0.0005
+  visual_wd: 0.0001
+
+code_adapt:
+  arch: vit
+  aux_input: False
+  ade_input: False
+
+#======general training setting======
+train:
+  train_batch_size: 64
+  gradient_accumulation_steps: 1
+  seed: 0
+  epochs: 50
+  val_epochs_ts: 45
+  warmup: 3
+  epoch_start: 0
+  save_path: '/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/log/c2c_opmc_csp/'
+  load_model: False
+  best_model_metric: AUC
+  eval_every_n: 5
+  save_every_n: 5
+  aux_input: False
+  ade_input: False
+  cutmix_prob: 0.0
+  beta: 1.0
+
+test:
+  eval_batch_size: 32
+  open_world: False
+  topk: 1
+  text_encoder_batch_size: 36
+  bias: 0.001
+  pretrain: False
+  load_model: /scratch/rpp/C2Csetup/ZSCAR_C2C_2026/log/c2c_opmc_csp/0/best.pt
+

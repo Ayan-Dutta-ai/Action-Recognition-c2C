@@ -10,11 +10,20 @@ __pycache__/
 codes/cc.en.300.bin
 codes/cc.en.300.bin.gz
 
-# Generated logs
-log/
 
 # Keep dataset directories, ignore their contents
 codes/data_split/clips/*
 !codes/data_split/clips/.gitkeep
 codes/data_split/frames/*
 !codes/data_split/frames/.gitkeep
+
+# Logs
+log/
+*.log
+
+
+# Large data files
+codes/data_split/
+codes/cc.en.300.bin
+codes/cc.en.300.bin.gz
+samples/*.gif

@@ -86,7 +86,7 @@ class CompositionVideoDataset(Dataset):
             return_n_matrix=True,
             test_json='test_pairs.json',
             ex_test_json='test_pairs.json',
-            split_root='/media/sda1_acces/ZSCAR_code_2026/ZSCAR_C2C_2026/codes/data_split/sth_com'
+            split_root='/scratch/rpp/C2Csetup/ZSCAR_C2C_2026/codes/data_split/sth_com'
     ):
         self.root = root
         self.phase = phase
@@ -99,7 +99,7 @@ class CompositionVideoDataset(Dataset):
         self.ex_test_json=ex_test_json
 
         # todo about video sampling #230612:seems done
-        self.tdn_input = tdn_input
+        self.tdn_input = tdn_input #how to sample like one or take continuous 5 frames
         self.in_duration = frames_duration
         self.seg_length = 1 if not tdn_input else 5
         self.index_bias = 1
@@ -118,7 +118,7 @@ class CompositionVideoDataset(Dataset):
         if self.open_world:
             self.pairs = list(product(self.attrs, self.objs))
 
-        self.train_data, self.val_data, self.test_data = self.get_split_info()
+        self.train_data, self.val_data, self.test_data = self.get_split_info() #[id,verb,object]
         if self.phase == 'train':
             self.data = self.train_data
         elif self.phase == 'val':
@@ -157,7 +157,7 @@ class CompositionVideoDataset(Dataset):
         self.use_composed_pair_loss = use_composed_pair_loss
         if aux_input:
             # Images that contain an object.
-            self.image_with_obj = {}
+            self.image_with_obj = {} #obj -> list of index of train images that contain this object
             for i, instance in enumerate(self.train_data):
                 obj = instance[2]
                 if obj not in self.image_with_obj:
@@ -165,26 +165,27 @@ class CompositionVideoDataset(Dataset):
                 self.image_with_obj[obj].append(i)
 
             # Images that contain an attribute.
-            self.image_with_attr = {}
+            self.image_with_attr = {} #attr -> list of index of train images that contain this attribute
             for i, instance in enumerate(self.train_data):
                 attr = instance[1]
                 if attr not in self.image_with_attr:
                     self.image_with_attr[attr] = []
                 self.image_with_attr[attr].append(i)
+
         if use_composed_pair_loss:
             unseen_pairs = set()
             for pair in self.val_pairs + self.test_pairs:
                 if pair not in self.train_pair_to_idx:
                     unseen_pairs.add(pair)
             self.unseen_pairs = list(unseen_pairs)
-            self.unseen_pair2idx = {pair: idx for idx, pair in enumerate(self.unseen_pairs)}
+            self.unseen_pair2idx = {pair: idx for idx, pair in enumerate(self.unseen_pairs)} #unseen pair -> idx in the unseen pair set (unseen->valid+test not in train)
 
         self.return_n_matrix=return_n_matrix
 
         self.ade_input = ade_input
         if ade_input:
-            self.obj_affordance = {}
-            self.train_obj_affordance = {}
+            self.obj_affordance = {} # (all posssible obj) ->(list of attributes in train+test)
+            self.train_obj_affordance = {} #same but only in train
             for _obj in self.objs:
                 candidates = [attr for (_, attr, obj) in self.train_data + self.test_data if obj == _obj]
                 self.obj_affordance[_obj] = list(set(candidates))
@@ -192,16 +193,16 @@ class CompositionVideoDataset(Dataset):
                 candidates = [attr for (_, attr, obj) in self.train_data if obj == _obj]
                 self.train_obj_affordance[_obj] = list(set(candidates))
 
-            self.train_attr_set = {}
-            self.train_attr_set_obj_num = {}
+            self.train_attr_set = {} #(all possible attr) -> (list of idx of images in train with this attr)
+            self.train_attr_set_obj_num = {} # (all possible attr) -> (number of different objects in train with this attr)
             for _attr in self.attrs:
                 candidates = [i for i, (_, attr, obj) in enumerate(self.train_data) if attr == _attr]
                 self.train_attr_set[_attr] = list(set(candidates))
                 self.train_attr_set_obj_num[_attr] = len(
                     set([self.train_data[idx][2] for idx in self.train_attr_set[_attr]]))
 
-            self.train_obj_set = {}
-            self.train_obj_set_attr_num = {}
+            self.train_obj_set = {} #(all possible obj) -> (list of idx of images in train with this obj)
+            self.train_obj_set_attr_num = {} # (all possible obj) -> (number of different attributes in train with this obj)
             for _obj in self.objs:
                 candidates = [i for i, (_, attr, obj) in enumerate(self.train_data) if obj == _obj]
                 self.train_obj_set[_obj] = list(set(candidates))

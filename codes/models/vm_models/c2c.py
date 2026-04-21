@@ -227,7 +227,7 @@ class C2C(nn.Module):
 
         return p_v_con_o, p_o_con_v
 
-    def val_forward_closed(self, x, pairs, visual=False):
+    def val_forward_closed(self, x, pairs, visual=False, alpha=None):
         vid_feat = self.video_encoder(x)  # b,l,t
         if len(vid_feat.shape) == 5:
             vid_feat = vid_feat.mean(-1).mean(-1)
@@ -264,7 +264,12 @@ class C2C(nn.Module):
         p_pair_2 = p_o_con_v * p_v.unsqueeze(-1)  # b,nv,no
 
         verb_ids, obj_ids = pairs[:, 0], pairs[:, 1]
-        pair_pred = p_pair_1[:, verb_ids, obj_ids] + p_pair_2[:, verb_ids, obj_ids]
+        pair_o_pred = p_pair_1[:, verb_ids, obj_ids]
+        pair_v_pred = p_pair_2[:, verb_ids, obj_ids]
+        if alpha is None:
+            pair_pred = pair_o_pred + pair_v_pred
+        else:
+            pair_pred = alpha * pair_o_pred + (1 - alpha) * pair_v_pred
 
         return pair_pred
 
@@ -306,9 +311,9 @@ class C2C(nn.Module):
 
         return p_v, p_o, p_pair_v, p_pair_o, vid_feat, v_feat, o_feat, p_v_con_o, p_o_con_v
 
-    def forward(self, x, pair=None):
+    def forward(self, x, pair=None, alpha=None):
         if self.training:
             pred = self.train_forward_closed(x)
         else:
-            pred = self.val_forward_closed(x, pair)
+            pred = self.val_forward_closed(x, pair, alpha=alpha)
         return pred
